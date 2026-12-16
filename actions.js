@@ -1,8 +1,8 @@
-const wol = require("wake_on_lan");
-const { InstanceStatus } = require('@companion-module/base')
-const { getBroadcastAddressesFromIP, getNetworkInterfacesIPv4 } = require("./subnet-helpers")
+const PowerController = require('./power-controller')
 
 module.exports = function (self) {
+	self.powerController?.cancel()
+	self.powerController = new PowerController(self)
 
 	self.setActionDefinitions({
 		pair: {
@@ -48,19 +48,7 @@ module.exports = function (self) {
 					]
 				},
 			],
-			callback: (event) => {
-				if (event.options.power === 'power_off') {
-					self.tv.sendPower()
-				} else if (event.options.power === 'power_on') {
-					powerOn()
-				} else if (event.options.power === 'power_toggle') {
-					if (self.getVariableValue('power_state')) {
-						self.tv.sendPower()
-					} else {
-						powerOn()
-					}
-				}
-			},
+			callback: (event) => self.powerController.handle(event.options.power),
 		},
 		mute: {
 			name: 'Set Mute State',
@@ -465,91 +453,4 @@ module.exports = function (self) {
 		},
 	})
 
-	function powerOn() {
-		// get the macAddress of the tv
-		// If the tv has been connected then the mac address cant be found yet
-		const macAddress = self.config.macAddress
-		const ip = self.config.host
-
-		if (macAddress === "") {
-			self.log('error', 'Unable to turn on the TV without a macAddress. Turn on the TV first then connect to automatically get the macAddress.')
-			return
-		}
-		self.log('debug', 'Sending Power Command to TV')
-		
-		if (!self.getVariableValue('power_state')) {
-			self.tv.sendPower()
-		}
-		// Get all the broadcast addresses possible for the TV
-		const addresses = getBroadcastAddressesFromIP(ip, getNetworkInterfacesIPv4())
-
-		const retryInterval = 3
-
-		const retryDuration = self.config.retryDuration ?? 6
-
-		const maxRetries = Math.ceil(retryDuration / retryInterval)
-		
-		addresses.forEach(address => {
-			self.log('debug', `Sending Wake Command #1`)
-			
-			wake(macAddress, address).catch((error) => {
-				self.log('warning', `Error trying to wake up the Device.`)
-				// console.error(error);
-			})
-
-			// check to see if the main system is still connected.
-			if (self.tv.remoteManager.client.readyState === 'closed') {
-				// retry the connection
-				self.tv.remoteManager.start().catch(error => {
-					self.log('warning', `Error trying to reconnect.`)
-					console.log('error', error)
-					
-				})
-				self.updateStatus(InstanceStatus.UnknownWarning, 'Reconnecting')
-			}
-
-			let retryCount = 0
-
-			const retryLoop = setInterval(() => {
-				if (!self.getVariableValue('power_state')) {
-					self.tv.sendPower()
-				}
-				self.log('debug', `Sending Wake Command #${retryCount + 2}`)
-				wake(macAddress, address).catch((error) => {
-					self.log('warning', `Error trying to wake up the Device.`)
-					// console.error(error);
-				})
-				// check to see if the main system is still connected.
-				if (self.tv.remoteManager.client.readyState === 'closed') {
-					// retry the connection
-					self.tv.remoteManager.start().catch(error => {
-						self.log('warning', `Error trying to reconnect.`)
-						console.log('error', error)
-						
-					})
-					self.updateStatus(InstanceStatus.UnknownWarning, 'Reconnecting')
-				}
-
-				retryCount++;
-				if (retryCount >= maxRetries || self.getVariableValue('power_state')) {
-					clearInterval(retryLoop);
-				}
-			}, retryInterval * 1000)
-		});
-	}
-
-	function wake(mac, broadcastAddress) {
-		return new Promise(function(resolve, reject) {
-			self.log('debug', `Waking ${mac} with broadcast of ${broadcastAddress}`);
-			wol.wake(mac, { address: broadcastAddress }, function(error) {
-				if (error) {
-					reject(error)
-				} else {
-					resolve('done')
-				}
-			})
-		})
-	}
 }
-
-

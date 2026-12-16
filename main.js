@@ -32,11 +32,13 @@ class ModuleInstance extends InstanceBase {
 
 	disposeTvConnection() {
 		++this.generation
+		this.powerController?.cancel()
 		const tv = this.tv
 		this.tv = undefined
 		this.starting = undefined
 		this.waitingForPin = false
 		this.remoteReady = false
+		this.resetPowerState()
 		if (!tv) return
 		tv.removeAllListeners()
 		// The dependency reconnects after socket close. Disable future starts
@@ -88,8 +90,11 @@ class ModuleInstance extends InstanceBase {
 				if (!current()) return
 				ready()
 				console.debug('Powered : ' + powered)
-				this.setVariableValues({ power_state: powered })
-				this.checkFeedbacks('PowerState')
+				if (typeof powered === 'boolean') {
+					this.setVariableValues({ power_state: powered })
+					this.checkFeedbacks('PowerState')
+					this.powerController?.observe(powered)
+				}
 			})
 			tv.on('volume', (volume) => {
 				if (!current()) return
@@ -117,6 +122,7 @@ class ModuleInstance extends InstanceBase {
 			tv.on('unpaired', () => {
 				if (!current()) return
 				this.remoteReady = false
+				this.resetPowerState()
 				// ECONNRESET is also emitted for ordinary transport loss.
 				// Do not erase the credentials automatically.
 				this.updateStatus(InstanceStatus.UnknownWarning, 'Connection lost; retry or re-pair')
@@ -162,6 +168,11 @@ class ModuleInstance extends InstanceBase {
 		}
 	}
 
+	resetPowerState() {
+		this.setVariableValues({ power_state: 'unknown' })
+		this.checkFeedbacks('PowerState')
+	}
+
 	observeRemoteSocket(tv) {
 		const manager = tv.remoteManager
 		const socket = manager?.client
@@ -170,11 +181,13 @@ class ModuleInstance extends InstanceBase {
 		socket.once('error', error => {
 			if (this.tv !== tv || manager.client !== socket) return
 			this.remoteReady = false
+			this.resetPowerState()
 			this.log('warning', 'Remote transport (6466): ' + (error.code || error.message))
 		})
 		socket.once('close', () => {
 			if (this.tv !== tv || manager.client !== socket) return
 			this.remoteReady = false
+			this.resetPowerState()
 			this.updateStatus(InstanceStatus.Disconnected, 'Remote disconnected; retry or wake TV')
 		})
 	}
@@ -302,6 +315,7 @@ class ModuleInstance extends InstanceBase {
 
 	async configUpdated(config) {
 		const previousMac = this.config.macAddress
+		if (config.powerOnMethod !== this.config.powerOnMethod || config.retryDuration !== this.config.retryDuration) this.powerController?.cancel()
 		const hostChanged = this.getHost(config) !== this.getHost()
 		const clear = !config.certBool && Boolean(this.config.certificate?.key)
 		const changedCert = Boolean(config.certBool && (config.certificate?.key !== this.config.certificate?.key || config.certificate?.cert !== this.config.certificate?.cert))
@@ -369,6 +383,18 @@ class ModuleInstance extends InstanceBase {
 				tooltip: 'Uncheck and hit save button to clear saved credentials.'
 			},
 			{
+				type: 'dropdown',
+				id: 'powerOnMethod',
+				label: 'Power On Method',
+				width: 6,
+				default: 'automatic',
+				choices: [
+					{ id: 'automatic', label: 'Automatic' },
+					{ id: 'remote', label: 'Remote power key only' },
+					{ id: 'wol', label: 'Wake-on-LAN only' },
+				],
+			},
+			{
 				type: 'number',
 				label: 'Power On Retry Duration (in seconds)',
 				id: 'retryDuration',
@@ -376,8 +402,8 @@ class ModuleInstance extends InstanceBase {
 				default: 6,
 				min: 0,
 				max: 60,
-				tooltip: 'Take up to X seconds trying to power the TV on ethernet connections.',
-				isVisible: () => false, // Hide
+				tooltip: 'Time allowed for confirmation and Wake-on-LAN retries (0 disables retries).',
+				isVisible: (options) => options.powerOnMethod !== 'remote',
 			}
 		]
 	}
@@ -401,3 +427,4 @@ class ModuleInstance extends InstanceBase {
 
 module.exports = ModuleInstance
 runEntrypoint(ModuleInstance, UpgradeScripts)
+

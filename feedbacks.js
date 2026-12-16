@@ -22,7 +22,7 @@ module.exports = async function (self) {
 			callback: (feedback) => {
 				// This callback will be called whenever companion wants to check if this feedback is 'active' and should affect the button style
 				try {
-					if (self.getVariableValue('power_state') == feedback.options.power) {
+					if (self.getVariableValue('power_state') === (feedback.options.power === true || feedback.options.power === 'true')) {
 						return true
 					} else {
 						return false
@@ -131,3 +131,4 @@ module.exports = async function (self) {
 		},
 	})
 }
+

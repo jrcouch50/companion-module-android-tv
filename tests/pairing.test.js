@@ -86,3 +86,21 @@ test('rejected PIN does not persist certificate', () => {
 	expect(m.submitPin('ABC123')).toBe(false)
 	expect(m.saveConfig).not.toHaveBeenCalled()
 })
+
+test('changing the power-on method preserves paired credentials and connection', async () => {
+	const m = make()
+	m.persistCredentials(m.tv, m.getHost())
+	m.powerController = { cancel: jest.fn() }
+	await m.configUpdated({ ...m.config, powerOnMethod: 'remote' })
+	expect(m.powerController.cancel).toHaveBeenCalledTimes(1)
+	expect(m.init_tv_connection).not.toHaveBeenCalled()
+	expect(m.hasCertificate()).toBe(true)
+})
+test('reset power state removes stale ON/OFF feedback', () => {
+	const m = make()
+	m.setVariableValues = jest.fn()
+	m.checkFeedbacks = jest.fn()
+	m.resetPowerState()
+	expect(m.setVariableValues).toHaveBeenCalledWith({ power_state: 'unknown' })
+	expect(m.checkFeedbacks).toHaveBeenCalledWith('PowerState')
+})
