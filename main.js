@@ -160,6 +160,19 @@ class ModuleInstance extends InstanceBase {
 		try {
 			// start() creates the pairing manager synchronously before waiting for PIN.
 			const operation = tv.start()
+			// Observe the original operation even if our timeout fires first.
+			let timer
+			const deadline = new Promise((_, reject) => {
+				timer = setTimeout(() => reject(new Error('Pairing/connection timed out')), this.hasCertificate() ? 20000 : 120000)
+			})
+			operation.finally(() => {
+				clearTimeout(timer)
+				if (this.tv !== tv && tv.remoteManager) {
+					tv.remoteManager.start = async () => false
+					tv.remoteManager.removeAllListeners()
+					tv.remoteManager.client?.destroy()
+				}
+			}).catch(() => {})
 			manager = tv.pairingManager
 			if (manager?.client) {
 				manager.client.once('error', error => {
@@ -167,7 +180,7 @@ class ModuleInstance extends InstanceBase {
 					this.log('warning', 'Pairing transport (6467): ' + (error.code || error.message))
 				})
 			}
-			const result = await operation
+			const result = await Promise.race([operation, deadline])
 			if (this.tv !== tv) {
 				// A late-created manager must also be stopped.
 				if (tv.remoteManager) {
@@ -191,6 +204,11 @@ class ModuleInstance extends InstanceBase {
 			if (this.tv === tv) {
 				this.updateStatus(InstanceStatus.ConnectionFailure, 'TV connection failed')
 				this.log('error', String(error?.code || error?.message || error))
+				if (error?.message === 'Pairing/connection timed out') {
+					this.disposeTvConnection()
+					// An operation still in flight may create a remote manager later.
+					// Its completion handler stops it rather than touching the new instance.
+				}
 			}
 		} finally {
 			if (this.starting === marker) {
@@ -203,6 +221,10 @@ class ModuleInstance extends InstanceBase {
 	async pairDevice() {
 		if (!this.getHost()) {
 			this.log('warning', 'Set a TV IP address before pairing.')
+			return
+		}
+		if (this.remoteReady) {
+			this.log('info', 'TV already connected; clear Paired in settings to re-pair.')
 			return
 		}
 		if (this.starting) {
@@ -342,4 +364,5 @@ class ModuleInstance extends InstanceBase {
 	}
 }
 
+module.exports = ModuleInstance
 runEntrypoint(ModuleInstance, UpgradeScripts)
