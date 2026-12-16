@@ -3,7 +3,8 @@
   "version": "2.2.0",
   "main": "main.js",
   "scripts": {
-    "test": "jest"
+    "test": "jest",
+    "build": "jest --runInBand"
   },
   "license": "MIT",
   "dependencies": {
