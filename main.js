@@ -5,8 +5,6 @@ const UpdateFeedbacks = require('./feedbacks')
 const UpdatePresets = require('./presets')
 const UpdateVariableDefinitions = require('./variables')
 
-let AndroidRemote, RemoteKeyCode, RemoteDirection
-
 const macfromip = require('macfromip')
 
 class ModuleInstance extends InstanceBase {
@@ -15,220 +13,251 @@ class ModuleInstance extends InstanceBase {
 	}
 
 	async init(config) {
-		this.config = config
-
-		this.init_tv_connection()
-
-		this.updateActions() // export actions
-		this.updateFeedbacks() // export feedbacks
-		this.updatePresets() // export feedbacks
-		this.updateVariableDefinitions() // export variable definitions
+		this.config = { ...config }
+		this.generation = 0
+		this.updateActions()
+		this.updateFeedbacks()
+		this.updatePresets()
+		this.updateVariableDefinitions()
+		await this.init_tv_connection()
 	}
 
-	/** Stops TLS/remote state so a new AndroidRemote can be created (e.g. after saveConfig re-inits the instance). */
+	getHost(config = this.config) {
+		return (config.bonjour_host || config.host || '').split(':')[0]
+	}
+
+	hasCertificate(config = this.config) {
+		return Boolean(config.certificate?.key && config.certificate?.cert && config.certBool)
+	}
+
 	disposeTvConnection() {
-		if (this.tv === undefined) {
+		++this.generation
+		const tv = this.tv
+		this.tv = undefined
+		this.starting = undefined
+		this.waitingForPin = false
+		this.remoteReady = false
+		if (!tv) return
+		tv.removeAllListeners()
+		// The dependency reconnects after socket close. Disable future starts
+		// before destroying sockets so a discarded instance cannot reconnect.
+		for (const manager of [tv.pairingManager, tv.remoteManager]) {
+			if (!manager) continue
+			manager.start = async () => false
+			manager.removeAllListeners()
+			manager.client?.destroy()
+		}
+	}
+
+	async init_tv_connection() {
+		this.disposeTvConnection()
+		const generation = this.generation
+		const host = this.getHost()
+		this.updateStatus(InstanceStatus.Disconnected)
+		if (!host) return
+		try {
+			const AndroidTV = await import('androidtv-remote')
+			if (generation !== this.generation) return
+			this.RemoteKeyCode = AndroidTV.RemoteKeyCode
+			this.RemoteDirection = AndroidTV.RemoteDirection
+			const tv = new AndroidTV.AndroidRemote(host, {
+				pairing_port: 6467, remote_port: 6466,
+				service_name: 'Companion Android TV',
+				cert: this.hasCertificate() ? this.config.certificate : {},
+			})
+			this.tv = tv
+			const current = () => this.tv === tv && this.generation === generation
+			const ready = () => {
+				if (!current()) return
+				this.remoteReady = true
+				this.waitingForPin = false
+				this.updateStatus(InstanceStatus.Ok)
+				this.persistCredentials(tv, host)
+				this.lookupMac(tv, host)
+			}
+			tv.on('secret', () => {
+				if (!current()) return
+				this.waitingForPin = true
+				this.updateStatus(InstanceStatus.UnknownWarning, 'Enter TV pairing PIN')
+				this.log('info', 'TV is requesting a pairing PIN (port 6467)')
+			})
+			tv.on('ready', ready)
+			tv.on('powered', powered => {
+				if (!current()) return
+				ready()
+				this.setVariableValues({ power_state: powered })
+				this.checkFeedbacks('PowerState')
+			})
+			tv.on('volume', volume => {
+				if (!current()) return
+				this.setVariableValues({ volume_level: volume.level, volume_max: volume.maximum, volume_muted: volume.muted })
+				this.checkFeedbacks()
+			})
+			tv.on('current_app', app => {
+				if (!current()) return
+				this.setVariableValues({ current_app_state: app })
+				this.checkFeedbacks('CurrentApp')
+			})
+			tv.on('error', error => {
+				if (!current()) return
+				this.log('warning', 'Android TV protocol error: ' + (error?.code || error?.message || String(error)))
+			})
+			tv.on('unpaired', () => {
+				if (!current()) return
+				this.remoteReady = false
+				// ECONNRESET is also emitted for ordinary transport loss.
+				// Do not erase the credentials automatically.
+				this.updateStatus(InstanceStatus.UnknownWarning, 'Connection lost; retry or re-pair')
+				this.log('warning', 'Remote session lost; stored credentials retained. If rejected, clear Paired and pair again.')
+			})
+			if (this.hasCertificate()) {
+				void this.startRemote()
+			} else {
+				this.updateStatus(InstanceStatus.UnknownWarning, 'Unpaired; press Pair Device')
+			}
+		} catch (error) {
+			if (generation !== this.generation) return
+			this.updateStatus(InstanceStatus.ConnectionFailure, 'Unable to initialize TV')
+			this.log('error', String(error?.message || error))
+		}
+	}
+
+	persistCredentials(tv, host) {
+		if (this.tv !== tv) return
+		const certificate = tv.getCertificate()
+		if (!certificate?.key || !certificate?.cert) return
+		if (this.hasCertificate() && this.config.certificate.key === certificate.key &&
+			this.config.certificate.cert === certificate.cert) return
+		this.config = { ...this.config, certificate, certBool: true }
+		this.saveConfig({ ...this.config })
+		this.log('info', 'Remote protocol verified (6466); pairing credentials saved for ' + host)
+	}
+
+	async lookupMac(tv, host) {
+		if (this.config.macAddress || this.macLookup === tv) return
+		this.macLookup = tv
+		try {
+			const mac = await new Promise((resolve, reject) => {
+				macfromip.getMac(host, (err, data) => err ? reject(err) : resolve(data))
+			})
+			if (this.tv !== tv || this.config.macAddress || !mac) return
+			this.config = { ...this.config, macAddress: mac.trim().toLowerCase() }
+			this.saveConfig({ ...this.config })
+		} catch (error) {
+			if (this.tv === tv) this.log('warning', 'MAC lookup failed; enter it manually for Wake-on-LAN.')
+		} finally {
+			if (this.macLookup === tv) this.macLookup = undefined
+		}
+	}
+
+	async startRemote() {
+		const tv = this.tv
+		if (!tv || this.starting || this.remoteReady) return
+		this.updateStatus(InstanceStatus.Connecting, 'Connecting to TV')
+		const marker = {}
+		this.starting = marker
+		let manager
+		try {
+			// start() creates the pairing manager synchronously before waiting for PIN.
+			const operation = tv.start()
+			manager = tv.pairingManager
+			if (manager?.client) {
+				manager.client.once('error', error => {
+					if (this.tv !== tv) return
+					this.log('warning', 'Pairing transport (6467): ' + (error.code || error.message))
+				})
+			}
+			const result = await operation
+			if (this.tv !== tv) {
+				// A late-created manager must also be stopped.
+				if (tv.remoteManager) {
+					tv.remoteManager.start = async () => false
+					tv.remoteManager.removeAllListeners()
+					tv.remoteManager.client?.destroy()
+				}
+				return
+			}
+			this.waitingForPin = false
+			if (tv.remoteManager && !tv.remoteManager.listenerCount('error')) {
+				tv.remoteManager.on('error', error => {
+					if (this.tv === tv) this.log('warning', 'Remote protocol error: ' + (error?.code || error?.message || 'TV error'))
+				})
+			}
+			if (!result && !this.remoteReady) {
+				this.updateStatus(InstanceStatus.ConnectionFailure, 'Pairing/remote connection failed; see logs')
+				this.log('warning', 'TV connection did not complete; check ports 6467/6466 and TV pairing status.')
+			}
+		} catch (error) {
+			if (this.tv === tv) {
+				this.updateStatus(InstanceStatus.ConnectionFailure, 'TV connection failed')
+				this.log('error', String(error?.code || error?.message || error))
+			}
+		} finally {
+			if (this.starting === marker) {
+				this.starting = undefined
+				this.waitingForPin = false
+			}
+		}
+	}
+
+	async pairDevice() {
+		if (!this.getHost()) {
+			this.log('warning', 'Set a TV IP address before pairing.')
 			return
 		}
+		if (this.starting) {
+			this.log('info', 'Connection already in progress; enter the displayed PIN if prompted.')
+			return
+		}
+		// A failed attempt may leave an unaccepted certificate inside the library.
+		// Always create a clean instance before a new unpaired attempt.
+		await this.init_tv_connection()
+		if (!this.hasCertificate()) await this.startRemote()
+	}
+
+	submitPin(value) {
+		const pin = String(value ?? '').trim().toUpperCase()
+		if (!/^[0-9A-F]{6}$/.test(pin)) {
+			this.log('warning', 'Enter the six hexadecimal characters shown on the TV.')
+			return false
+		}
+		if (!this.tv || !this.waitingForPin || !this.tv.pairingManager?.client) {
+			this.log('warning', 'No active PIN request; press Pair Device first.')
+			return false
+		}
 		try {
-			if (this.tv.remoteManager?.client) {
-				this.tv.remoteManager.client.destroy()
+			const sent = this.tv.sendCode(pin)
+			this.waitingForPin = false
+			if (!sent) {
+				this.updateStatus(InstanceStatus.UnknownWarning, 'Incorrect PIN; pair again')
+				this.log('warning', 'PIN validation failed; request a new code.')
+				return false
 			}
-		} catch (_e) {
-			// ignore
-		}
-		try {
-			this.tv.stop()
-		} catch (_e) {
-			// ignore (pairing-only instance may have no remote client yet)
-		}
-		this.tv = undefined
-	}
-
-	init_tv_connection() {
-		this.updateStatus(InstanceStatus.Disconnected)
-
-		if (this.config.host || this.config.bonjour_host) {
-			import('androidtv-remote').then((AndroidTV) => {
-				this.updateStatus('connecting', 'Connecting')
-				console.log('--Starting AndroidTV-Remote--')
-				AndroidRemote = AndroidTV.AndroidRemote
-				RemoteKeyCode = AndroidTV.RemoteKeyCode
-				RemoteDirection = AndroidTV.RemoteDirection
-
-				this.RemoteKeyCode = RemoteKeyCode
-				this.RemoteDirection = RemoteDirection
-
-				let options = {
-					pairing_port: 6467,
-					remote_port: 6466,
-					name: 'companion-androidtv-remote',
-					cert: {}
-				}
-
-				if (this.config.certificate !== undefined && this.config.certificate.key !== undefined) {
-					options.cert = this.config.certificate
-				}
-
-				if (!this.config.certBool) {
-					options.cert = {}
-					this.config.certificate = {}
-				}
-
-				let host = this.config.bonjour_host ?? this.config.host
-
-				if (host.includes(":")) {
-					host = host.split(":").shift()
-				}
-
-				console.log('--Creating tv interface--')
-				
-				this.disposeTvConnection()
-
-				this.tv = new AndroidRemote(host, options)
-				
-				
-
-				console.log('--Setting Variables--')
-				this.tv.on('powered', (powered) => {
-					console.debug('Powered : ' + powered)
-					this.setVariableValues({
-						power_state: powered
-					})
-					this.updateStatus(InstanceStatus.Ok)
-					this.checkFeedbacks('PowerState')
-				})
-
-				this.tv.on('volume', (volume) => {
-					this.setVariableValues({
-						volume_level: volume.level,
-						volume_max: volume.maximum,
-						volume_muted: volume.muted
-					})
-					this.checkFeedbacks()
-					// console.debug('Volume : ' + volume.level + '/' + volume.maximum + ' | Muted : ' + volume.muted)
-				})
-
-				this.tv.on('current_app', (current_app) => {
-					this.setVariableValues({
-						current_app_state: current_app
-					})
-					// console.debug('Current App : ' + current_app)
-					this.checkFeedbacks('CurrentApp')
-				})
-
-				this.tv.on('error', (error) => {
-					console.error('There was an Error!!!')
-					this.updateStatus(InstanceStatus.UnknownError, 'Check Log')
-					this.log('error', 'Network error: ' + (error && error.message ? error.message : String(error)))
-				})
-
-				this.tv.on('unpaired', () => {
-					console.error('Unpaired')
-					this.updateStatus(InstanceStatus.UnknownWarning, 'Unpaired')
-					this.log('error', 'Unpaired error')
-					// this.config.certBool = false
-					this.saveConfig({
-						certificate: undefined,
-						host: host,
-						bonjour_host: this.config.bonjour_host,
-						certBool: false,
-						macAddress: this.config.macAddress,
-						retryDuration: this.config.retryDuration
-					})
-				})
-
-				this.tv.on('ready', async () => {
-					await new Promise((resolve) => setTimeout(resolve, 2000))
-
-					if (!this.config.macAddress || this.config.macAddress === '') {
-						try {
-							this.config.macAddress = await new Promise(function(resolve, reject) {
-								macfromip.getMac(host, function(err, data) {
-									if (err) {
-										reject(err)
-									}
-									resolve(data)
-								})
-							})
-						} catch (e) {
-							console.error(e)
-							this.debug('Error Getting Mac Address: You might have to enter it manually.', e)
-							this.config.macAddress = ''
-						}
-					}
-
-					// this.config.certificate = this.tv.getCertificate()
-					// this.config.certBool = true
-
-					this.updateStatus(InstanceStatus.Ok)
-					this.saveConfig({
-						certificate: this.tv.getCertificate(),
-						host: host,
-						bonjour_host: this.config.bonjour_host,
-						certBool: true,
-						macAddress: this.config.macAddress,
-						retryDuration: this.config.retryDuration
-					})
-				})
-
-				if (this.config.certificate !== undefined && this.config.certificate.key !== undefined) {
-					console.log('--Starting TV--');
-					
-					const timeoutDuration = 10000; // Timeout duration in milliseconds
-
-					const timeoutPromise = new Promise((resolve, reject) => {
-						setTimeout(() => {
-							reject(new Error('Operation timed out'));
-						}, timeoutDuration);
-					});
-
-					Promise.race([
-						this.tv.start(),
-						timeoutPromise
-					]).then(result => {
-							
-							if (result === undefined) {
-								this.updateStatus(InstanceStatus.ConnectionFailure, 'Check IP Address or re-pair(See help)')
-								this.log('error', `Unable to Connect to ${this.config.host}.`)
-							} else {
-								this.updateStatus(InstanceStatus.Ok)
-							}
-
-							this.tv.remoteManager.on('error', (error) => {
-								console.error('RemoteManager Error')
-								this.updateStatus(InstanceStatus.UnknownError, 'Check Log')
-								console.error(JSON.stringify(error));
-							})
-						}).catch(error => {
-							
-							if (error.message === 'Operation timed out') {
-								this.updateStatus(InstanceStatus.ConnectionFailure, 'Check IP Address. Is device on?')
-								this.log('error', `Unable to Connect to ${this.config.host}.`)
-							} else {
-								console.log('starting error', error)
-								
-								this.log('error', error.message)
-								console.error(error);
-							}
-						});
-					
-				} else {
-					this.updateStatus(InstanceStatus.UnknownWarning, 'Unpaired')
-				}
-			})
+			this.updateStatus(InstanceStatus.Connecting, 'PIN submitted; verifying remote')
+			this.log('info', 'PIN submitted; waiting for remote protocol verification (6466).')
+			return true
+		} catch (error) {
+			this.log('warning', 'PIN submission failed; request a new code.')
+			return false
 		}
 	}
 
-	// When module gets deleted or disabled
 	async destroy() {
 		this.disposeTvConnection()
-
-		this.log('debug', 'destroy')
 	}
 
-	configUpdated(config) {
-		this.init(config)
+	async configUpdated(config) {
+		const hostChanged = this.getHost(config) !== this.getHost()
+		const clear = !config.certBool && this.hasCertificate()
+		const changedCert = config.certBool && config.certificate?.key !== this.config.certificate?.key
+		this.config = { ...config }
+		if (hostChanged || clear) {
+			this.config.certificate = {}
+			this.config.certBool = false
+			this.saveConfig({ ...this.config })
+		}
+		// A MAC-only or retry-duration edit must not tear down a healthy session.
+		if (hostChanged || clear || changedCert || !this.tv) await this.init_tv_connection()
 	}
 
 	// Return config fields for web config
