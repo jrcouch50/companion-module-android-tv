@@ -17,21 +17,7 @@ module.exports = function (self) {
 				},
 			],
 			callback: async (event) => {
-				try {
-					const result = await self.tv.start()
-					if (result === undefined) {
-						self.updateStatus(InstanceStatus.ConnectionFailure, 'Check IP Address')
-						self.log('error', `Unable to Connect to ${self.config.host}.`)
-					} else {
-						self.updateStatus(InstanceStatus.Ok)
-					}
-					self.log('info', `Attempting to pair`)
-				} catch (error) {
-					self.log('debug', `Error: ${error}`)
-					self.log('debug', `firmware: ${self.config.firmware}`)
-					console.log(`firmware: ${self.config.firmware}`)
-					console.log(`Error: ${error}`)
-				}
+				await self.pairDevice()
 			},
 		},
 		pin: {
@@ -44,13 +30,7 @@ module.exports = function (self) {
 				},
 			],
 			callback: async (event) => {
-				try {
-					self.tv.sendCode(event.options.pin)
-					// might have to check if it is ready
-				} catch (e) {
-					self.debug(`Pairing result: ${JSON.stringify(e)}`)
-					self.log('error', `Pairing failed. Make sure the provided pin is correct.`)
-				}
+				self.submitPin(event.options.pin)
 			},
 		},
 		power: {
