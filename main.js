@@ -45,6 +45,7 @@ class ModuleInstance extends InstanceBase {
 			if (!manager) continue
 			manager.start = async () => false
 			manager.removeAllListeners()
+			manager.on('error', () => {})
 			manager.client?.destroy()
 		}
 	}
@@ -188,6 +189,7 @@ class ModuleInstance extends InstanceBase {
 				if (this.tv !== tv && tv.remoteManager) {
 					tv.remoteManager.start = async () => false
 					tv.remoteManager.removeAllListeners()
+					tv.remoteManager.on('error', () => {})
 					tv.remoteManager.client?.destroy()
 				}
 			}).catch(() => {})
@@ -204,6 +206,7 @@ class ModuleInstance extends InstanceBase {
 				if (tv.remoteManager) {
 					tv.remoteManager.start = async () => false
 					tv.remoteManager.removeAllListeners()
+					tv.remoteManager.on('error', () => {})
 					tv.remoteManager.client?.destroy()
 				}
 				return
@@ -253,7 +256,7 @@ class ModuleInstance extends InstanceBase {
 		// A failed attempt may leave an unaccepted certificate inside the library.
 		// Always create a clean instance before a new unpaired attempt.
 		await this.init_tv_connection()
-		if (!this.hasCertificate()) await this.startRemote()
+		if (!this.hasCertificate()) void this.startRemote()
 	}
 
 	submitPin(value) {
