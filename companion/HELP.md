@@ -36,7 +36,7 @@ TV Connection
 	2. Enter the pin displayed on the TV.
 	3. Launch the **Send Pin** button from the controller.
 
-It should be paired now (you can see it on the device).
+Wait for the Companion connection to become OK. The TV may accept the PIN before the remote protocol (TCP 6466) is ready. Companion saves verified credentials before attempting MAC lookup; a missing MAC does not prevent pairing.
 
 ## Re-Pairing
 1. To un-pair the TV, uncheck the **Paired** checkbox in the Module Configuration and hit save button.
@@ -78,3 +78,13 @@ Your mileage may vary with this solution. To go to the input screen from the hom
    - Try disabling and re-enabling the module
    - Try unpairing and re-pairing the TV.
 		- Uncheck the **Paired** checkbox in the Module Configuration and hit save button to clear saved credentials.
+
+
+## Experimental 2.2.0 pairing validation
+
+- Test with one powered-on TV first. Use its IPv4 address and make sure TCP 6467 (pairing) and 6466 (remote) are reachable from the Companion computer. Discovery is optional.
+- Clear Paired and save if the previous certificate is rejected. Press Pair Device, enter the six-character hexadecimal code using Enter Pin, and wait for OK. Do not press Pair repeatedly.
+- Verify volume/navigation, then change a non-host setting and restart Companion. The connection should recover without a new PIN. Turn the TV off and back on and confirm reconnect and Wake-on-LAN (if supported).
+- A manual MAC address is only needed for Wake-on-LAN if discovery fails. Do not reset credentials just because the MAC lookup failed.
+- Export the connection log if pairing fails. Redact any PIN or credentials before sharing. Include TV model, firmware, Companion version and the failing stage (6467 vs 6466).
+- This is a test build; compatibility with individual TCL and Hisense firmware is not yet verified. The original androidtv-remote 1.0.10 library remains in use.
