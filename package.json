@@ -8,7 +8,7 @@
   },
   "license": "MIT",
   "dependencies": {
-    "@companion-module/base": "~1.15.0",
+    "@companion-module/base": "~1.11.0",
     "androidtv-remote": "^1.0.10",
     "macfromip": "^1.1.1",
     "wake_on_lan": "^1.0.0"
