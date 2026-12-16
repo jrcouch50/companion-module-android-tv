@@ -27,7 +27,11 @@ function make(overrides = {}) {
 	return { m, p, report }
 }
 
-beforeEach(() => { jest.useFakeTimers(); jest.clearAllMocks() })
+beforeEach(() => {
+	jest.useFakeTimers()
+	jest.clearAllMocks()
+	subnet.getBroadcastAddressesFromIP.mockReset().mockReturnValue(['192.0.2.255'])
+})
 afterEach(() => { jest.clearAllTimers(); jest.useRealTimers() })
 
 test('automatic sends exactly the verified direct KEYCODE_POWER command with no MAC', () => {
@@ -140,6 +144,7 @@ test('automatic remote works without a matching broadcast network', () => {
 	const { m, p } = make()
 	subnet.getBroadcastAddressesFromIP.mockReturnValueOnce([])
 	p.handle('power_on')
+	jest.advanceTimersByTime(3000)
 	expect(m.tv.sendKey).toHaveBeenCalledTimes(1)
 	expect(wol.wake).not.toHaveBeenCalled()
 })
