@@ -70,6 +70,7 @@ class ModuleInstance extends InstanceBase {
 			const ready = () => {
 				if (!current()) return
 				this.remoteReady = true
+				this.observeRemoteSocket(tv)
 				this.waitingForPin = false
 				this.updateStatus(InstanceStatus.Ok)
 				this.persistCredentials(tv, host)
@@ -150,6 +151,23 @@ class ModuleInstance extends InstanceBase {
 		}
 	}
 
+	observeRemoteSocket(tv) {
+		const manager = tv.remoteManager
+		const socket = manager?.client
+		if (!socket || socket === this.observedSocket) return
+		this.observedSocket = socket
+		socket.once('error', error => {
+			if (this.tv !== tv || manager.client !== socket) return
+			this.remoteReady = false
+			this.log('warning', 'Remote transport (6466): ' + (error.code || error.message))
+		})
+		socket.once('close', () => {
+			if (this.tv !== tv || manager.client !== socket) return
+			this.remoteReady = false
+			this.updateStatus(InstanceStatus.Disconnected, 'Remote disconnected; retry or wake TV')
+		})
+	}
+
 	async startRemote() {
 		const tv = this.tv
 		if (!tv || this.starting || this.remoteReady) return
@@ -191,6 +209,7 @@ class ModuleInstance extends InstanceBase {
 				return
 			}
 			this.waitingForPin = false
+			this.observeRemoteSocket(tv)
 			if (tv.remoteManager && !tv.remoteManager.listenerCount('error')) {
 				tv.remoteManager.on('error', error => {
 					if (this.tv === tv) this.log('warning', 'Remote protocol error: ' + (error?.code || error?.message || 'TV error'))
@@ -269,13 +288,15 @@ class ModuleInstance extends InstanceBase {
 	}
 
 	async configUpdated(config) {
+		const previousMac = this.config.macAddress
 		const hostChanged = this.getHost(config) !== this.getHost()
-		const clear = !config.certBool && this.hasCertificate()
-		const changedCert = config.certBool && config.certificate?.key !== this.config.certificate?.key
+		const clear = !config.certBool && Boolean(this.config.certificate?.key)
+		const changedCert = Boolean(config.certBool && (config.certificate?.key !== this.config.certificate?.key || config.certificate?.cert !== this.config.certificate?.cert))
 		this.config = { ...config }
 		if (hostChanged || clear) {
 			this.config.certificate = {}
 			this.config.certBool = false
+			if (hostChanged && config.macAddress === previousMac) this.config.macAddress = ''
 			this.saveConfig({ ...this.config })
 		}
 		// A MAC-only or retry-duration edit must not tear down a healthy session.
@@ -323,7 +344,7 @@ class ModuleInstance extends InstanceBase {
 				label: 'Target Mac Address (automatically found during pairing)',
 				width: 6,
 				default: '',
-				regex: '/^$|^([0-9a-f]{2}([:.-]{0,1}|$)){6}$/'
+				regex: '/^$|^(?:[0-9a-fA-F]{2}[:-]){5}[0-9a-fA-F]{2}$|^[0-9a-fA-F]{12}$/'
 			},
 			{
 				type: 'checkbox',
