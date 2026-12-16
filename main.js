@@ -63,7 +63,7 @@ class ModuleInstance extends InstanceBase {
 			this.RemoteDirection = AndroidTV.RemoteDirection
 			const tv = new AndroidTV.AndroidRemote(host, {
 				pairing_port: 6467, remote_port: 6466,
-				service_name: 'Companion Android TV',
+				name: 'companion-androidtv-remote',
 				cert: this.hasCertificate() ? this.config.certificate : {},
 			})
 			this.tv = tv
@@ -87,21 +87,31 @@ class ModuleInstance extends InstanceBase {
 			tv.on('powered', powered => {
 				if (!current()) return
 				ready()
+				console.debug('Powered : ' + powered)
 				this.setVariableValues({ power_state: powered })
 				this.checkFeedbacks('PowerState')
 			})
-			tv.on('volume', volume => {
+			tv.on('volume', (volume) => {
 				if (!current()) return
-				this.setVariableValues({ volume_level: volume.level, volume_max: volume.maximum, volume_muted: volume.muted })
+				this.setVariableValues({
+					volume_level: volume.level,
+					volume_max: volume.maximum,
+					volume_muted: volume.muted
+				})
 				this.checkFeedbacks()
+				// console.debug('Volume : ' + volume.level + '/' + volume.maximum + ' | Muted : ' + volume.muted)
 			})
-			tv.on('current_app', app => {
+			tv.on('current_app', (current_app) => {
 				if (!current()) return
-				this.setVariableValues({ current_app_state: app })
+				this.setVariableValues({
+					current_app_state: current_app
+				})
+				// console.debug('Current App : ' + current_app)
 				this.checkFeedbacks('CurrentApp')
 			})
 			tv.on('error', error => {
 				if (!current()) return
+				this.updateStatus(InstanceStatus.UnknownError, 'Check Log')
 				this.log('warning', 'Android TV protocol error: ' + (error?.code || error?.message || String(error)))
 			})
 			tv.on('unpaired', () => {
@@ -129,8 +139,8 @@ class ModuleInstance extends InstanceBase {
 		const certificate = tv.getCertificate()
 		if (!certificate?.key || !certificate?.cert) return
 		if (this.hasCertificate() && this.config.certificate.key === certificate.key &&
-			this.config.certificate.cert === certificate.cert) return
-		this.config = { ...this.config, certificate, certBool: true }
+			this.config.certificate.cert === certificate.cert && this.config.host === host) return
+		this.config = { ...this.config, host, certificate, certBool: true }
 		this.saveConfig({ ...this.config })
 		this.log('info', 'Remote protocol verified (6466); pairing credentials saved for ' + host)
 	}
@@ -223,10 +233,10 @@ class ModuleInstance extends InstanceBase {
 				this.log('warning', 'TV connection did not complete; check ports 6467/6466 and TV pairing status.')
 			}
 		} catch (error) {
-			if (this.tv === tv) {
+			if (this.tv === tv && !this.remoteReady) {
 				this.updateStatus(InstanceStatus.ConnectionFailure, 'TV connection failed')
 				this.log('error', String(error?.code || error?.message || error))
-				if (error?.message === 'Pairing/connection timed out') {
+				if (error?.message === 'Pairing/connection timed out' && !this.hasCertificate()) {
 					this.disposeTvConnection()
 					// An operation still in flight may create a remote manager later.
 					// Its completion handler stops it rather than touching the new instance.
@@ -296,6 +306,7 @@ class ModuleInstance extends InstanceBase {
 		const clear = !config.certBool && Boolean(this.config.certificate?.key)
 		const changedCert = Boolean(config.certBool && (config.certificate?.key !== this.config.certificate?.key || config.certificate?.cert !== this.config.certificate?.cert))
 		this.config = { ...config }
+		if (!hostChanged && this.config.bonjour_host) this.config.host = this.getHost()
 		if (hostChanged || clear) {
 			this.config.certificate = {}
 			this.config.certBool = false
@@ -347,7 +358,7 @@ class ModuleInstance extends InstanceBase {
 				label: 'Target Mac Address (automatically found during pairing)',
 				width: 6,
 				default: '',
-				regex: '/^$|^(?:[0-9a-fA-F]{2}[:-]){5}[0-9a-fA-F]{2}$|^[0-9a-fA-F]{12}$/'
+				regex: '/^$|^([0-9a-f]{2}([:.-]{0,1}|$)){6}$/'
 			},
 			{
 				type: 'checkbox',
