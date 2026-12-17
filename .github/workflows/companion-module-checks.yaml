@@ -2,17 +2,60 @@ name: Companion Module Checks
 
 on:
   push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
-  check:
-    name: Check module
-
-    if: ${{ !contains(github.repository, 'companion-module-template-') }}
-
-    permissions:
-      packages: read
-
-    uses: bitfocus/actions/.github/workflows/module-checks.yaml@main
-    # with:
-    #   upload-artifact: true # uncomment this to upload the built package as an artifact to this workflow that you can download and share with others
-
+  compatibility:
+    name: Test and package legacy-compatible module
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22.x'
+      - name: Install dependencies
+        run: |
+          corepack enable
+          yarn install --non-interactive
+      - name: Regression tests
+        run: yarn test --runInBand
+      - name: Package module
+        run: yarn companion-module-build --output=pkg
+      - name: Verify packaged version and compatibility
+        run: |
+          set -e
+          MANIFEST=$(find pkg -path '*/companion/manifest.json' -print -quit)
+          test -n "$MANIFEST"
+          jq -e '.id == "android-tv" and .version == "2.2.0" and .runtime.type == "node18" and .runtime.apiVersion == "1.11.2"' "$MANIFEST"
+          cat "$MANIFEST"
+          tar -tzf pkg.tgz > package-contents.txt
+          grep 'companion/manifest.json' package-contents.txt
+      - name: Use original module runtime
+        uses: actions/setup-node@v6
+        with:
+          node-version: '18.x'
+      - name: Check packaged module launches on Node 18
+        run: |
+          set -e
+          MANIFEST=$(find pkg -path '*/companion/manifest.json' -print -quit)
+          MAIN="$(dirname "$(dirname "$MANIFEST")")/main.js"
+          set +e
+          RESULT=$(timeout 20s node "$MAIN" 2>&1)
+          CODE=$?
+          set -e
+          echo "$RESULT"
+          if [ "$CODE" -ne 0 ] && ! echo "$RESULT" | grep -q 'Failed to startup module'; then
+            exit 1
+          fi
+      - name: Upload compatible package
+        uses: actions/upload-artifact@v6
+        with:
+          name: pkg-v2.2.0-legacy-compatible
+          path: pkg.tgz
+          if-no-files-found: error

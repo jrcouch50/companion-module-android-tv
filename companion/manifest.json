@@ -14,19 +14,21 @@
 		}
 	],
 	"runtime": {
-		"type": "node26",
+		"type": "node18",
 		"api": "nodejs-ipc",
 		"apiVersion": "0.0.0",
-		"entrypoint": "../main.js",
-		"permissions": {
-			"child-process": true,
-			"filesystem": true
-		}
+		"entrypoint": "../main.js"
 	},
-	"legacyIds": ["companion-module-android-tv"],
+	"legacyIds": [
+		"companion-module-android-tv"
+	],
 	"manufacturer": "Google",
-	"products": ["androidtv"],
-	"keywords": ["TV"],
+	"products": [
+		"androidtv"
+	],
+	"keywords": [
+		"TV"
+	],
 	"bonjourQueries": {
 		"bonjour_host": {
 			"type": "androidtvremote2",

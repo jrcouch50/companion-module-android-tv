@@ -36,7 +36,7 @@ TV Connection
 	2. Enter the pin displayed on the TV.
 	3. Launch the **Send Pin** button from the controller.
 
-It should be paired now (you can see it on the device).
+Wait for the Companion connection to become OK. The TV may accept the PIN before the remote protocol (TCP 6466) is ready. Companion saves verified credentials before attempting MAC lookup; a missing MAC does not prevent pairing.
 
 ## Re-Pairing
 1. To un-pair the TV, uncheck the **Paired** checkbox in the Module Configuration and hit save button.
@@ -66,8 +66,8 @@ Your mileage may vary with this solution. To go to the input screen from the hom
 ## Troubleshooting
  * TV won't turn on
    - Make sure that you turned on Networked Standby
-   - Make sure that the Mac Address of the TV is in the config. This should happen automatically if when you pair to the TV and the TV is turned on.
-   - You might have to hit the ON button again. When the TV is on an ethernet connection, sometimes it struggles to turn back on. Set the **Retry Duration** option in the module settings to 30 to keep trying to wake the TV. Alternatively, turn on the Wifi connection on the TV and switch to that address for TV control.
+   - Automatic mode first uses one remote power key if the TV reports standby and is still connected. No MAC address is required for that path. A MAC address is required for Wake-on-LAN fallback.
+   - Set **Power On Method** to Automatic (default), Remote power key only, or Wake-on-LAN only. If needed, increase **Power On Retry Duration** to 30 seconds; only magic packets repeat, not power-toggle keys. Wake-on-LAN requires network standby and a matching local IPv4 broadcast network.
    - I had issues when I turned On Developer Settings.
    - Depending on your tv, there might be other options that you can turn on that don't let the TV turn completely off.
    - Report an issue on Github.
@@ -78,3 +78,23 @@ Your mileage may vary with this solution. To go to the input screen from the hom
    - Try disabling and re-enabling the module
    - Try unpairing and re-pairing the TV.
 		- Uncheck the **Paired** checkbox in the Module Configuration and hit save button to clear saved credentials.
+
+
+## Experimental 2.2.0 pairing validation
+
+- Test with one powered-on TV first. Use its IPv4 address and make sure TCP 6467 (pairing) and 6466 (remote) are reachable from the Companion computer. Discovery is optional.
+- Clear Paired and save if the previous certificate is rejected. Press Pair Device, enter the six-character hexadecimal code using Enter Pin, and wait for OK. Do not press Pair repeatedly.
+- Verify volume/navigation, then change a non-host setting and restart Companion. The connection should recover without a new PIN. Turn the TV off and back on and confirm reconnect and Wake-on-LAN (if supported).
+- A manual MAC address is only needed for Wake-on-LAN if discovery fails. Do not reset credentials just because the MAC lookup failed.
+- Export the connection log if pairing fails. Redact any PIN or credentials before sharing. Include TV model, firmware, Companion version and the failing stage (6467 vs 6466).
+- This is a test build; compatibility with individual TCL and Hisense firmware is not yet verified. The original androidtv-remote 1.0.10 library remains in use.
+
+
+## v2.2.0 power-control validation
+
+- Keep the existing paired connection and existing ON/OFF actions. Select the new **Power On Method** in connection settings; existing settings default to Automatic.
+- On a Hisense with network standby enabled, turn the TV off, confirm it remains connected and reports OFF, wait two minutes, then press ON once. The remote power key is sent exactly once, and only reported TV feedback confirms ON.
+- Press ON while already on and OFF while already off: neither should toggle the TV. Repeat manual remote off/on and verify feedback follows the TV.
+- Test disconnected standby using Wake-on-LAN with the TV's correct Ethernet or Wi-Fi MAC, if supported. Confirm the module reconnects without losing pairing. Do not interpret an unknown power state as OFF.
+- If the feedback is unknown, an explicit Power Toggle button is still available on a connected TV; Automatic never sends a speculative toggle. Remote-only requires a confirmed OFF state. These changes do not guarantee wake-up on unsupported firmware or across routed networks.
+- Return to Automatic after any manual-method testing. Firmware-specific wake and standby behavior still require real TV testing.
